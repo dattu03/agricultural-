@@ -1,0 +1,345 @@
+from flask import Flask, request, jsonify
+from flask_cors import CORS
+from flask_sqlalchemy import SQLAlchemy
+from datetime import datetime
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+app = Flask(__name__)
+CORS(app)
+
+# Database Configuration
+app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv('DATABASE_URL', 'postgresql://user:password@localhost:5432/agriculture_db')
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+db = SQLAlchemy(app)
+
+# ==================== MODELS ====================
+
+class Farmer(db.Model):
+    __tablename__ = 'farmers'
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    email = db.Column(db.String(100), unique=True, nullable=False)
+    phone = db.Column(db.String(15), nullable=False)
+    state = db.Column(db.String(50), nullable=False)
+    district = db.Column(db.String(50), nullable=False)
+    total_land_area = db.Column(db.Float)  # in acres
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    
+    fields = db.relationship('Field', backref='farmer', lazy=True, cascade='all, delete-orphan')
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'email': self.email,
+            'phone': self.phone,
+            'state': self.state,
+            'district': self.district,
+            'total_land_area': self.total_land_area,
+            'created_at': self.created_at.isoformat()
+        }
+
+
+class Field(db.Model):
+    __tablename__ = 'fields'
+    id = db.Column(db.Integer, primary_key=True)
+    farmer_id = db.Column(db.Integer, db.ForeignKey('farmers.id'), nullable=False)
+    field_name = db.Column(db.String(100), nullable=False)
+    area = db.Column(db.Float, nullable=False)  # in acres
+    soil_type = db.Column(db.String(50))
+    latitude = db.Column(db.Float)
+    longitude = db.Column(db.Float)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    
+    crops = db.relationship('Crop', backref='field', lazy=True, cascade='all, delete-orphan')
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'farmer_id': self.farmer_id,
+            'field_name': self.field_name,
+            'area': self.area,
+            'soil_type': self.soil_type,
+            'latitude': self.latitude,
+            'longitude': self.longitude,
+            'crops': [crop.to_dict() for crop in self.crops]
+        }
+
+
+class Crop(db.Model):
+    __tablename__ = 'crops'
+    id = db.Column(db.Integer, primary_key=True)
+    field_id = db.Column(db.Integer, db.ForeignKey('fields.id'), nullable=False)
+    crop_name = db.Column(db.String(100), nullable=False)
+    planting_date = db.Column(db.Date, nullable=False)
+    expected_harvest_date = db.Column(db.Date)
+    actual_harvest_date = db.Column(db.Date)
+    expected_yield = db.Column(db.Float)  # kg
+    actual_yield = db.Column(db.Float)  # kg
+    status = db.Column(db.String(50), default='growing')  # growing, harvested, failed
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'field_id': self.field_id,
+            'crop_name': self.crop_name,
+            'planting_date': self.planting_date.isoformat(),
+            'expected_harvest_date': self.expected_harvest_date.isoformat() if self.expected_harvest_date else None,
+            'actual_harvest_date': self.actual_harvest_date.isoformat() if self.actual_harvest_date else None,
+            'expected_yield': self.expected_yield,
+            'actual_yield': self.actual_yield,
+            'status': self.status
+        }
+
+
+class Shop(db.Model):
+    __tablename__ = 'shops'
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    shop_type = db.Column(db.String(50), nullable=False)  # seed, fertilizer, both
+    state = db.Column(db.String(50), nullable=False)
+    district = db.Column(db.String(50), nullable=False)
+    contact = db.Column(db.String(15), nullable=False)
+    address = db.Column(db.Text)
+    latitude = db.Column(db.Float)
+    longitude = db.Column(db.Float)
+    last_updated = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'shop_type': self.shop_type,
+            'state': self.state,
+            'district': self.district,
+            'contact': self.contact,
+            'address': self.address,
+            'latitude': self.latitude,
+            'longitude': self.longitude,
+            'last_updated': self.last_updated.isoformat()
+        }
+
+
+class MarketPrice(db.Model):
+    __tablename__ = 'market_prices'
+    id = db.Column(db.Integer, primary_key=True)
+    crop_name = db.Column(db.String(100), nullable=False)
+    state = db.Column(db.String(50), nullable=False)
+    price_per_unit = db.Column(db.Float, nullable=False)  # per kg
+    demand = db.Column(db.String(50))  # high, medium, low
+    supply = db.Column(db.String(50))  # high, medium, low
+    last_updated = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'crop_name': self.crop_name,
+            'state': self.state,
+            'price_per_unit': self.price_per_unit,
+            'demand': self.demand,
+            'supply': self.supply,
+            'last_updated': self.last_updated.isoformat()
+        }
+
+
+# ==================== ROUTES ====================
+
+# Farmer Routes
+@app.route('/api/farmers', methods=['POST'])
+def create_farmer():
+    data = request.json
+    try:
+        farmer = Farmer(
+            name=data['name'],
+            email=data['email'],
+            phone=data['phone'],
+            state=data['state'],
+            district=data['district'],
+            total_land_area=data.get('total_land_area')
+        )
+        db.session.add(farmer)
+        db.session.commit()
+        return jsonify({'message': 'Farmer created successfully', 'farmer': farmer.to_dict()}), 201
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+
+@app.route('/api/farmers/<int:farmer_id>', methods=['GET'])
+def get_farmer(farmer_id):
+    farmer = Farmer.query.get(farmer_id)
+    if not farmer:
+        return jsonify({'error': 'Farmer not found'}), 404
+    return jsonify(farmer.to_dict()), 200
+
+
+@app.route('/api/farmers/<int:farmer_id>', methods=['PUT'])
+def update_farmer(farmer_id):
+    farmer = Farmer.query.get(farmer_id)
+    if not farmer:
+        return jsonify({'error': 'Farmer not found'}), 404
+    
+    data = request.json
+    farmer.name = data.get('name', farmer.name)
+    farmer.phone = data.get('phone', farmer.phone)
+    farmer.total_land_area = data.get('total_land_area', farmer.total_land_area)
+    
+    db.session.commit()
+    return jsonify({'message': 'Farmer updated', 'farmer': farmer.to_dict()}), 200
+
+
+# Field Routes
+@app.route('/api/fields', methods=['POST'])
+def create_field():
+    data = request.json
+    try:
+        field = Field(
+            farmer_id=data['farmer_id'],
+            field_name=data['field_name'],
+            area=data['area'],
+            soil_type=data.get('soil_type'),
+            latitude=data.get('latitude'),
+            longitude=data.get('longitude')
+        )
+        db.session.add(field)
+        db.session.commit()
+        return jsonify({'message': 'Field created successfully', 'field': field.to_dict()}), 201
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+
+@app.route('/api/fields/<int:field_id>', methods=['GET'])
+def get_field(field_id):
+    field = Field.query.get(field_id)
+    if not field:
+        return jsonify({'error': 'Field not found'}), 404
+    return jsonify(field.to_dict()), 200
+
+
+# Crop Routes
+@app.route('/api/crops', methods=['POST'])
+def create_crop():
+    data = request.json
+    try:
+        crop = Crop(
+            field_id=data['field_id'],
+            crop_name=data['crop_name'],
+            planting_date=datetime.fromisoformat(data['planting_date']).date(),
+            expected_harvest_date=datetime.fromisoformat(data['expected_harvest_date']).date() if data.get('expected_harvest_date') else None,
+            expected_yield=data.get('expected_yield')
+        )
+        db.session.add(crop)
+        db.session.commit()
+        return jsonify({'message': 'Crop created successfully', 'crop': crop.to_dict()}), 201
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+
+@app.route('/api/crops/<int:crop_id>/harvest', methods=['PUT'])
+def harvest_crop(crop_id):
+    crop = Crop.query.get(crop_id)
+    if not crop:
+        return jsonify({'error': 'Crop not found'}), 404
+    
+    data = request.json
+    crop.actual_yield = data['actual_yield']
+    crop.actual_harvest_date = datetime.fromisoformat(data['harvest_date']).date()
+    crop.status = 'harvested'
+    
+    db.session.commit()
+    return jsonify({'message': 'Crop harvest recorded', 'crop': crop.to_dict()}), 200
+
+
+# Shop Routes
+@app.route('/api/shops', methods=['GET'])
+def get_shops():
+    state = request.args.get('state')
+    district = request.args.get('district')
+    shop_type = request.args.get('type')
+    
+    query = Shop.query
+    if state:
+        query = query.filter_by(state=state)
+    if district:
+        query = query.filter_by(district=district)
+    if shop_type:
+        query = query.filter_by(shop_type=shop_type)
+    
+    shops = query.all()
+    return jsonify([shop.to_dict() for shop in shops]), 200
+
+
+@app.route('/api/shops', methods=['POST'])
+def create_shop():
+    data = request.json
+    try:
+        shop = Shop(
+            name=data['name'],
+            shop_type=data['shop_type'],
+            state=data['state'],
+            district=data['district'],
+            contact=data['contact'],
+            address=data.get('address'),
+            latitude=data.get('latitude'),
+            longitude=data.get('longitude')
+        )
+        db.session.add(shop)
+        db.session.commit()
+        return jsonify({'message': 'Shop created successfully', 'shop': shop.to_dict()}), 201
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+
+# Market Price Routes
+@app.route('/api/market-prices', methods=['GET'])
+def get_market_prices():
+    crop = request.args.get('crop')
+    state = request.args.get('state')
+    
+    query = MarketPrice.query
+    if crop:
+        query = query.filter_by(crop_name=crop)
+    if state:
+        query = query.filter_by(state=state)
+    
+    prices = query.all()
+    return jsonify([price.to_dict() for price in prices]), 200
+
+
+@app.route('/api/market-prices', methods=['POST'])
+def create_market_price():
+    data = request.json
+    try:
+        price = MarketPrice(
+            crop_name=data['crop_name'],
+            state=data['state'],
+            price_per_unit=data['price_per_unit'],
+            demand=data.get('demand'),
+            supply=data.get('supply')
+        )
+        db.session.add(price)
+        db.session.commit()
+        return jsonify({'message': 'Market price added', 'price': price.to_dict()}), 201
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+
+# Health Check
+@app.route('/api/health', methods=['GET'])
+def health():
+    return jsonify({'status': 'healthy'}), 200
+
+
+if __name__ == '__main__':
+    with app.app_context():
+        db.create_all()
+    app.run(debug=True, host='0.0.0.0', port=5000)
